@@ -1,0 +1,35 @@
+# 演示算例：并网不上网的源网荷储一体化 + 两次电网停电。
+# 曲线为合成数据（elbalance gen-profile 生成），参数为示意值，均非工程数据。
+name: demo-aidc-mg
+timeseries:
+  path: demo_profiles.csv        # 相对本文件；含 timestamp，步长由时间戳推断
+pv:   {capacity_kw: 60000}       # *_pu 列的基准
+wind: {capacity_kw: 40000}
+load:
+  peak_kw: 30000
+  tiers:                         # priority 越小越重要
+    - {name: critical,  priority: 1, share: 0.70}
+    - {name: important, priority: 2, share: 0.20}
+    - {name: sheddable, priority: 3, share: 0.10}
+bess:
+  e_rated_kwh: 80000
+  p_charge_max_kw: 20000
+  p_discharge_max_kw: 20000
+  eta_charge: 0.94
+  eta_discharge: 0.94
+  soc_min: 0.10
+  soc_max: 0.95
+  soc_init: 0.50
+grid:
+  connected: true
+  import_limit_kw: 32000
+  export_limit_kw: 0             # 并网不上网
+genset: {p_max_kw: 12000, p_min_kw: 3600}
+reserve: {requirement_pu: 0.10}
+state_machine:
+  type: rule_based               # 占位规则状态机；外部状态机见 external_fsm.yaml
+  params:
+    reserve_soc: 0.30            # 并网时保留的备电 SOC
+    low_soc_enter: 0.20
+    low_soc_exit: 0.40
+    shed_priority: 3

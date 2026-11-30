@@ -1,0 +1,23 @@
+# 外部状态机接入示例：状态机只返回状态名，策略参数由 state_map 给出。
+# 运行：PYTHONPATH=examples elbalance run examples/external_fsm.yaml
+name: demo-external-fsm
+timeseries: {path: demo_profiles.csv}
+pv:   {capacity_kw: 60000}
+wind: {capacity_kw: 40000}
+load:
+  peak_kw: 30000
+  tiers:
+    - {name: critical,  priority: 1, share: 0.70}
+    - {name: important, priority: 2, share: 0.20}
+    - {name: sheddable, priority: 3, share: 0.10}
+bess: {e_rated_kwh: 80000, p_charge_max_kw: 20000, p_discharge_max_kw: 20000, soc_init: 0.5}
+grid: {import_limit_kw: 32000, export_limit_kw: 0}
+genset: {p_max_kw: 12000, p_min_kw: 3600}
+state_machine:
+  type: external
+  entry_point: "external_fsm_stub:StubStateMachine"   # 替换为状态机仓库的 "包.模块:类或工厂函数"
+  params: {low_soc: 0.25}
+  state_map:
+    GRID:       {soc_min: 0.30}
+    ISLAND:     {grid_connected: false, genset_enabled: true}
+    ISLAND_ECO: {grid_connected: false, genset_enabled: true, shed_tiers: [sheddable]}
