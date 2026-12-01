@@ -57,7 +57,7 @@ def summarize(res: SimulationResult) -> dict[str, Any]:
         "lpsp": _ratio(demand - served, demand),
         "hours_unserved": float((df["unserved_kw"] > 1e-6).sum() * dt),
         "hours_curtailed": float((df["curtail_kw"] > 1e-6).sum() * dt),
-        "hours_islanded": float((~df["grid_connected"]).sum() * dt),
+        "hours_islanded": float((~df["grid_connected"].astype(bool)).sum() * dt),
         "hours_reserve_short": float((df["reserve_short_kw"] > 1e-6).sum() * dt),
         # 等效满充放次数 = 电芯侧放电量 / 额定能量
         "bess_equivalent_full_cycles": _ratio(dis / b.eta_discharge, b.e_rated_kwh),

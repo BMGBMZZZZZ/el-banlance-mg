@@ -12,6 +12,7 @@ SEQUENCE = (  # (状态名, 时长参数名, 指令字段)
      {"grid_connected": False, "genset_enabled": True, "shed_tiers": ["cooling"]}),
 )
 ISLAND = {"state": "ISLAND", "grid_connected": False, "genset_enabled": True}
+EPS_S = 1e-6  # 浮点残差按 0 处理，避免给下一步留下极短的分段
 
 
 class SegmentStateMachine:
@@ -19,6 +20,9 @@ class SegmentStateMachine:
         self.durations = {"transfer_s": transfer_s, "genset_start_s": genset_start_s,
                           "chiller_restart_s": chiller_restart_s}
         self.reserve_soc = reserve_soc
+        self.reset(None)
+
+    def reset(self, config):   # 每次仿真开始前由引擎调用
         self.pending = []      # 尚未走完的过渡段 [(状态名, 剩余秒数, 指令字段)]
         self.islanded = False
 
@@ -39,16 +43,16 @@ class SegmentStateMachine:
             self.pending = [(name, float(self.durations[key]), fields) for name, key, fields in SEQUENCE]
         left = o["dt_h"] * 3600.0
         segments = []
-        while self.pending and left > 0:
+        while self.pending and left > EPS_S:
             name, remain, fields = self.pending[0]
             use = min(remain, left)
             segments.append({"state": name, "duration_s": use, **fields})
             left -= use
-            if use < remain:
+            if remain - use > EPS_S:
                 self.pending[0] = (name, remain - use, fields)
             else:
                 self.pending.pop(0)
-        if left > 0:
+        if left > EPS_S:
             segments.append(dict(ISLAND))       # 最后一段不带 duration_s，占满剩余时间
         else:
             segments[-1].pop("duration_s")

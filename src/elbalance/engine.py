@@ -8,6 +8,7 @@ it_cooling 模式下同时满足热平衡（冷量 kWth）：
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -90,7 +91,7 @@ def _balance(cfg: SystemConfig, tiers: list, d: Directive, tau: float, pv: float
     ups = cfg.ups.e_kwh > 0
 
     # --- K1 本区间约束 ---
-    connected = grid_ok and d.grid_connected
+    connected = bool(grid_ok and d.grid_connected)
     imp_lim = min(g.import_limit_kw, d.import_limit_kw if d.import_limit_kw is not None else np.inf)
     exp_lim = min(g.export_limit_kw, d.export_limit_kw if d.export_limit_kw is not None else np.inf)
     if not connected:
@@ -157,7 +158,7 @@ def _balance(cfg: SystemConfig, tiers: list, d: Directive, tau: float, pv: float
             excess = max(0.0, p_gen - r)
             r = max(0.0, r - p_gen)
             if excess > EPS:  # 最小技术出力顶出的多余功率：储能吸收 → 弃风光 → 假负载
-                absorb = min(excess, p_b + ch_cap)
+                absorb = 0.0 if d.bess_mode == "idle" else min(excess, p_b + ch_cap)  # idle = 闭锁，不吸收
                 p_b -= absorb
                 excess -= absorb
                 curtail = min(excess, re_cap)
@@ -228,8 +229,12 @@ def _balance(cfg: SystemConfig, tiers: list, d: Directive, tau: float, pv: float
     if thermal:
         it_served = p_it - shed["it"]  # 含 UPS 桥接部分
         q_act = cfg.it.heat_pu * it_served
-        phi = 1.0 - shed["cooling"] / p_cool if p_cool > EPS else 1.0  # 制冷实供比例
-        q_plant = phi * (heat - q)
+        if cool_forced:
+            phi = 0.0
+        else:
+            phi = 1.0 - shed["cooling"] / p_cool if p_cool > EPS else 1.0  # 制冷实供比例
+        # 机组排热不超过"实际发热 + 蓄冷可充量"，保证热平衡在任何切除组合下都闭合
+        q_plant = min(phi * (heat - q), q_act + q_ch_cap)
         gap = q_act - q_plant
         tes_dis = tes_ch = short = 0.0
         if gap >= 0:
@@ -309,6 +314,10 @@ def _aggregate(rows: list[dict[str, Any]], taus: list[float]) -> dict[str, Any]:
 
 def _segments(out: Directive | list[Directive], dt_s: float, k: int) -> list[tuple[Directive, float]]:
     """把状态机返回值规范化为 [(指令, 时长 s)]，时长之和恰为步长。"""
+    for d in out if isinstance(out, list) else [out]:
+        # Directive 是可变对象，状态机可能复用并改写 duration_s，这里在引擎边界重新校验
+        if d.duration_s is not None and not (math.isfinite(d.duration_s) and d.duration_s >= 0):
+            raise ValueError(f"第 {k} 步：duration_s 须为有限非负数，得到 {d.duration_s!r}")
     if not isinstance(out, list):
         if out.duration_s is not None and abs(out.duration_s - dt_s) > TOL_S:
             raise ValueError(f"第 {k} 步：单一指令的 duration_s 须为空或等于步长 {dt_s} s")
@@ -406,11 +415,11 @@ def simulate(
             if thermal:
                 f_ld, f_it = fcol("other", cfg.load_peak_kw), fcol("it", cfg.it.peak_kw)
                 f_amb = None
-                if amb is not None and len(curve) > 1:
+                if amb is not None:  # 与其他 fc_* 列同一规则：实际列存在则预测列必需
                     if "fc_ambient_c" not in data or data["fc_ambient_c"].isna().any():
                         raise ValueError("forecast.source=columns 需要无缺失的 fc_ambient_c 列")
                     f_amb = data["fc_ambient_c"].to_numpy(float)
-                core.add("fc_ambient_c")
+                    core.add("fc_ambient_c")
             else:
                 f_ld = fcol("load", cfg.load_peak_kw)
         else:
@@ -436,8 +445,8 @@ def simulate(
         if fc.grid == "perfect":
             fc_grid = grid_ok
         elif fc.grid == "columns":
-            if "fc_grid_available" not in data:
-                raise ValueError("forecast.grid=columns 需要 fc_grid_available 列")
+            if "fc_grid_available" not in data or data["fc_grid_available"].isna().any():
+                raise ValueError("forecast.grid=columns 需要无缺失的 fc_grid_available 列")
             fc_grid = (data["fc_grid_available"].to_numpy(float) > 0.5) & cfg.grid.connected
             core.add("fc_grid_available")
         for name in fc.signals:
@@ -448,7 +457,7 @@ def simulate(
             core.add(f"fc_{name}")
 
     sig_cols = [c for c in data.columns if c not in core]
-    sig = data[sig_cols].to_dict("records") if sig_cols else [{}] * n
+    sig = data[sig_cols].to_dict("records") if sig_cols else [{} for _ in range(n)]
 
     fsm = build_state_machine(cfg.state_machine if state_machine is None else state_machine)
     fsm.reset(cfg)
@@ -492,7 +501,7 @@ def simulate(
             step=k, timestamp=None if ts is None else ts.iloc[k], dt_h=dt,
             pv_avail_kw=pv_a[k], wind_avail_kw=wd_a[k], load_demand_kw=total[k],
             soc=st.e_b / b.e_rated_kwh if b.e_rated_kwh > 0 else 0.0,
-            grid_available=bool(grid_ok[k]), prev_state=prev_state, prev=prev, signals=sig[k], forecast=fcast,
+            grid_available=bool(grid_ok[k]), prev_state=prev_state, prev=dict(prev), signals=sig[k], forecast=fcast,
         )
         if thermal:
             obs.it_demand_kw, obs.cooling_demand_kw = it[k], cool_nom[k]
@@ -501,7 +510,10 @@ def simulate(
         if ups:
             obs.ups_soc = st.e_u / cfg.ups.e_kwh
 
-        segs = _segments(fsm.step(obs), dt_s, k)
+        ret = fsm.step(obs)
+        if isinstance(ret, list):  # 状态机用过分段列表（哪怕只有一段）即输出步内分段统计
+            substep = True
+        segs = _segments(ret, dt_s, k)
         for d, _ in segs:
             bad = set(d.shed_tiers) - tier_names
             if bad:

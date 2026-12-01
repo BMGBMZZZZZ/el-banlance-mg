@@ -17,7 +17,7 @@ from __future__ import annotations
 import fnmatch
 import importlib
 import math
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Mapping, Protocol, runtime_checkable
 
 from .config import SystemConfig
@@ -212,6 +212,8 @@ class _Adapter:
         self.inner = inner
         self.state_map = {k: dict(v or {}) for k, v in (state_map or {}).items()}
         self.max_segments = int(max_segments)
+        if self.max_segments < 1:
+            raise ValueError("state_machine.max_segments 须不小于 1")
         # 转移表：只返回单一状态的状态机发生 from→to 切换时，在步初插入 via 过渡段
         self.transitions: list[tuple[str, str, list[Directive]]] = []
         for rule in transitions or []:
@@ -221,6 +223,8 @@ class _Adapter:
             via = [self._one(v) for v in rule["via"]]
             if any(v.duration_s is None for v in via):
                 raise ValueError("transitions.via 的每一段都必须给出 duration_s")
+            if len(via) + 1 > self.max_segments:
+                raise ValueError(f"transitions 规则的 via 段数 + 1 超过 max_segments={self.max_segments}")
             self.transitions.append((str(rule.get("from", "*")), str(rule.get("to", "*")), via))
 
     def reset(self, config: SystemConfig) -> None:
@@ -245,7 +249,9 @@ class _Adapter:
                         raise ValueError(
                             f"转移 {obs.prev_state}->{d.state} 的 via 总时长不小于步长；"
                             "跨步序列须由状态机自己用分段列表实现")
-                    return via + [d]
+                    if d.duration_s is not None and abs(d.duration_s - obs.dt_h * 3600.0) > 1e-3:
+                        raise ValueError(f"第 {obs.step} 步：单一指令的 duration_s 须为空或等于步长")
+                    return via + [replace(d, duration_s=None)]  # 目标状态占满过渡段之后的剩余时间
         return d
 
     def _one(self, out: Any) -> Directive:
@@ -276,6 +282,9 @@ def build_state_machine(spec: Mapping[str, Any] | StateMachine | None) -> StateM
         spec = {"type": "rule_based"}
     if not isinstance(spec, Mapping):
         return _Adapter(spec, None)
+    unknown = set(spec) - {"type", "params", "entry_point", "state_map", "transitions", "max_segments"}
+    if unknown:
+        raise ValueError(f"配置 state_machine 含未知字段: {sorted(unknown)}")
     kind = spec.get("type", "rule_based")
     params = dict(spec.get("params") or {})
     if kind == "rule_based":

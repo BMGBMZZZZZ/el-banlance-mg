@@ -429,3 +429,94 @@ def test_one_year_15min_runs_fast_enough():
     t0 = time.perf_counter()
     res = simulate(config_from_dict(raw), data, {"type": "rule_based"})
     assert len(res.timeseries) == 35040 and time.perf_counter() - t0 < 30  # 宽松上限，实测约 2 s
+
+
+# ---------------------------------------------------------------- 评审后补充的回归测试
+
+def test_review_thermal_balance_closes_under_odd_shed_combinations():
+    base = {"time": {"dt_h": 0.25}, "grid": {"import_limit_kw": 50},
+            "load": {"model": "it_cooling", "it": {"peak_kw": 100}, "cooling": {"kwe_per_kwth": [[20, 0.0]]}}}
+    sm = lambda **d: {"type": "schedule", "params": {"events": [], "default": d}}  # noqa: E731
+    # e(T) = 0 且 IT 被部分切除：机组只排实际发热
+    r = simulate(config_from_dict(base), pd.DataFrame({"it_kw": [100.0]}), sm()).timeseries.iloc[0]
+    assert (r.it_served_kw, r.plant_kwth, r.thermal_residual_kwth) == (A(50), A(50), A(0, abs=1e-9))
+    # e(T) = 0 时主动切除制冷仍然生效
+    r = simulate(config_from_dict(base), pd.DataFrame({"it_kw": [40.0]}), sm(shed_tiers=["cooling"])).timeseries.iloc[0]
+    assert (r.plant_kwth, r.cooling_short_kwth) == (0, A(40))
+    with pytest.raises(ValueError):  # UPS 带制冷而不带 IT
+        config_from_dict({"load": {"model": "it_cooling", "cooling": {"kwe_per_kwth": [[20, 0.3]]},
+                                   "ups": {"tiers": ["cooling"], "e_kwh": 1, "recharge_kw": 1}}})
+
+
+def test_review_idle_bess_does_not_absorb_genset_excess():
+    cfg = hand_cfg(grid={"connected": False}, genset={"p_max_kw": 100, "p_min_kw": 40})
+    sm = {"type": "schedule", "params": {"events": [], "default": {
+        "state": "X", "grid_connected": False, "genset_enabled": True, "bess_mode": "idle"}}}
+    r = simulate(cfg, pd.DataFrame({"load_kw": [10.0]}), sm).timeseries.iloc[0]
+    assert (r.bess_charge_kw, r.dump_kw, r.genset_kw) == (0, A(30), A(40)) and abs(r.balance_residual_kw) < 1e-9
+
+
+def test_review_interface_hardening():
+    cfg = config_from_dict(S_BASE)
+    tr = [{"from": "GRID*", "to": "ISLAND*", "via": VIA}]
+
+    class FullStep:  # 单一指令带 duration_s = 步长，遇到转移表时不应报错
+        def step(self, obs):
+            return {"state": "GRID", "bess_mode": "idle", "duration_s": 900} if obs.step == 0 else \
+                {**ISLAND_GENSET, "duration_s": 900}
+
+    from elbalance.fsm import _Adapter
+    ref = simulate(cfg, S_DATA, Seg()).timeseries
+    pd.testing.assert_frame_equal(simulate(cfg, S_DATA, _Adapter(FullStep(), None, tr)).timeseries, ref)
+    with pytest.raises(ValueError):
+        _Adapter(FullStep(), None, tr, max_segments=2)
+    with pytest.raises(ValueError):
+        _Adapter(FullStep(), None, None, max_segments=0)
+
+    class Reuse:  # 复用并改写 Directive，绕过构造时的校验
+        d = Directive(state="A", duration_s=1)
+
+        def step(self, obs):
+            self.d.duration_s = float("nan")
+            return [self.d, {"state": "B"}]
+
+    with pytest.raises(ValueError):
+        simulate(cfg, S_DATA, Reuse())
+
+    class OneItemList:
+        def step(self, obs):
+            obs.prev["soc"] = -1      # 写 obs.prev / obs.signals 不得污染结果
+            obs.signals["x"] = 1
+            assert "x" not in obs.signals or obs.signals == {"x": 1}
+            return [{"state": "GRID", "grid_connected": 1}]
+
+    res = simulate(cfg, S_DATA, OneItemList())
+    assert "n_segments" in res.timeseries and "substep" in summarize(res)  # 用过列表即输出分段统计
+    assert (res.timeseries.soc >= 0).all() and res.timeseries.grid_connected.dtype == bool
+    assert summarize(res)["indicators"]["hours_islanded"] == A(0.25)
+
+
+def test_review_config_and_input_strictness():
+    for raw in ({"state_machine": {"type": "rule_based", "transition": []}}, {"pv": {"capacity": 1}},
+                {"time": {"dt": 1}}, {"timeseries": {"file": "x"}}, {"reserve": {"pu": 1}},
+                {"bess": {"e_rated_kwh": float("nan")}}, {"forecast": {"horizon_h": "abc"}},
+                {"load": {"model": "it_cooling", "cooling": {"kwe_per_kwth": [[20, float("nan")]]}}},
+                {"load": {"model": "it_cooling", "cooling": {"kwe_per_kwth": [20, 0.3]}}},
+                {"load": {"model": "it_cooling", "it": {"heat_pu": 0}, "cooling": {"kwe_per_kwth": [[20, 0.3]]}}}):
+        with pytest.raises(ValueError):
+            config_from_dict(raw)
+    with pytest.raises(ValueError):
+        simulate(hand_cfg(), HAND, {"type": "rule_based", "max_segment": 3})
+    assert config_from_dict({"forecast": {"horizon_h": "4e0"}, "bess": {"e_rated_kwh": "1e2"}}).bess.e_rated_kwh == 100.0
+    with pytest.raises(ValueError):  # 电网预测列含缺失值
+        simulate(hand_cfg(forecast={"horizon_h": 1, "grid": "columns"}),
+                 HAND.assign(fc_grid_available=[1, None, 1, 1]), Recorder())
+    # 单点曲线 + ambient_c 列：columns 来源同样要求并给出 fc_ambient_c
+    raw = {"time": {"dt_h": 1.0}, "forecast": {"horizon_h": 1, "source": "columns"},
+           "load": {"model": "it_cooling", "it": {"peak_kw": 1}, "cooling": {"kwe_per_kwth": [[20, 0.2]]}}}
+    data = pd.DataFrame({"it_kw": [1.0, 1.0], "ambient_c": [5.0, 6.0], "fc_it_kw": [1.0, 1.0]})
+    with pytest.raises(ValueError):
+        simulate(config_from_dict(raw), data, Recorder())
+    rec = Recorder()
+    simulate(config_from_dict(raw), data.assign(fc_ambient_c=[5.5, 6.5]), rec)
+    assert rec.seen[0]["ambient_c"] == [6.5]

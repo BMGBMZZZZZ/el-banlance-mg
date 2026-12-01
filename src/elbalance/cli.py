@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
         res.timeseries.to_csv(out / "timeseries.csv", index=False, float_format="%.6g")
         if res.segments is not None:  # 多分段步的逐段明细
             res.segments.to_csv(out / "segments.csv", index=False, float_format="%.6g")
+        else:  # 不留下上一次运行的分段明细
+            (out / "segments.csv").unlink(missing_ok=True)
     print(format_summary(summary))
     print(f"\n结果已写入 {out}/")
     return 0

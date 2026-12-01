@@ -4,10 +4,12 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 
@@ -133,13 +135,20 @@ class SystemConfig:
             raise ValueError(f"load.model 须为 aggregate 或 it_cooling，得到 {self.load_model!r}")
         if self.load_model == "it_cooling":
             c = self.cooling
-            if not c.kwe_per_kwth:
-                raise ValueError("it_cooling 模式必须给出 load.cooling.kwe_per_kwth 曲线")
-            temps = [float(pt[0]) for pt in c.kwe_per_kwth]
-            if any(b <= a for a, b in zip(temps, temps[1:])):
+            try:
+                curve = np.asarray(c.kwe_per_kwth, dtype=float)
+            except (TypeError, ValueError):
+                curve = np.empty(0)
+            if curve.ndim != 2 or curve.shape[1] != 2 or len(curve) < 1 or not np.isfinite(curve).all():
+                raise ValueError("it_cooling 模式必须给出 load.cooling.kwe_per_kwth 曲线：[[°C, kWe/kWth], ...]，数值有限")
+            if (np.diff(curve[:, 0]) <= 0).any():
                 raise ValueError("load.cooling.kwe_per_kwth 的温度须严格递增")
-            if c.aux_kwe_per_kwth < 0 or any(pt[1] < c.aux_kwe_per_kwth for pt in c.kwe_per_kwth):
+            if c.aux_kwe_per_kwth < 0 or (curve[:, 1] < c.aux_kwe_per_kwth).any():
                 raise ValueError("load.cooling.kwe_per_kwth 各点须不小于 aux_kwe_per_kwth，且均非负")
+            if not self.it.heat_pu > 0:
+                raise ValueError("load.it.heat_pu 须大于 0")
+            if c.tes.loss_per_h < 0:
+                raise ValueError("load.cooling.tes.loss_per_h 须非负")
             if not c.priority > self.it.priority:
                 raise ValueError("load.cooling.priority 须大于 load.it.priority（先切制冷后切 IT）")
             if not 0 <= c.tes.soc_init <= 1:
@@ -147,7 +156,14 @@ class SystemConfig:
             if min(c.tes.e_rated_kwhth, c.tes.q_charge_max_kwth, c.tes.q_discharge_max_kwth) < 0:
                 raise ValueError("load.cooling.tes 的容量与速率须非负")
         u = self.ups
+        if u.e_kwh < 0:
+            raise ValueError("load.ups.e_kwh 须非负")
         if u.e_kwh > 0:
+            if not math.isfinite(u.e_kwh) or (u.recharge_kw is not None and not math.isfinite(u.recharge_kw)):
+                raise ValueError("load.ups 的 e_kwh 与 recharge_kw 须为有限值")
+            if self.load_model == "it_cooling" and "cooling" in (u.tiers or []) and "it" not in u.tiers:
+                # 否则会出现 IT 已失电而 UPS 仍给制冷供电，机组为不存在的热量运行
+                raise ValueError("load.ups.tiers 含 cooling 时必须同时含 it")
             if u.recharge_kw is None or u.recharge_kw < 0:
                 raise ValueError("load.ups.e_kwh > 0 时必须给出非负的 load.ups.recharge_kw")
             if not u.tiers or set(u.tiers) - {t.name for t in self.tiers}:
@@ -157,23 +173,44 @@ class SystemConfig:
             raise ValueError(f"forecast.source 须为 perfect/persistence/columns，得到 {f.source!r}")
         if f.grid not in ("none", "perfect", "columns"):
             raise ValueError(f"forecast.grid 须为 none/perfect/columns，得到 {f.grid!r}")
-        if f.horizon_h < 0 or f.persistence_lag_h < 0:
-            raise ValueError("forecast.horizon_h 与 persistence_lag_h 须非负")
+        if not (0 <= f.horizon_h < math.inf and 0 <= f.persistence_lag_h < math.inf):
+            raise ValueError("forecast.horizon_h 与 persistence_lag_h 须为有限非负数")
 
 
 def _known(cls, data: dict[str, Any], where: str) -> dict[str, Any]:
-    unknown = set(data) - set(cls.__dataclass_fields__)
+    """校验字段名，并把数值字段统一转为 float（PyYAML 会把 4e3 这类写法读成字符串）；拒绝 NaN。"""
+    flds = cls.__dataclass_fields__
+    unknown = set(data) - set(flds)
     if unknown:
         raise ValueError(f"配置 {where} 含未知字段: {sorted(unknown)}")
+    out = dict(data)
+    for key, value in data.items():
+        if "float" not in str(flds[key].type) or value is None:
+            continue
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            num = math.nan
+        if isinstance(value, bool) or math.isnan(num):
+            raise ValueError(f"配置 {where}.{key} 须为数值，得到 {value!r}")
+        out[key] = num
+    return out
+
+
+def _section(raw: dict[str, Any], key: str, allowed: set[str]) -> dict[str, Any]:
+    data = raw.pop(key, None) or {}
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"配置 {key} 含未知字段: {sorted(unknown)}")
     return data
 
 
 def config_from_dict(raw: dict[str, Any], base_dir: Path | None = None) -> SystemConfig:
     raw = dict(raw)
     cfg = SystemConfig(name=raw.pop("name", "case"))
-    cfg.dt_h = (raw.pop("time", None) or {}).get("dt_h")
-    cfg.pv_capacity_kw = float((raw.pop("pv", None) or {}).get("capacity_kw", 0.0))
-    cfg.wind_capacity_kw = float((raw.pop("wind", None) or {}).get("capacity_kw", 0.0))
+    cfg.dt_h = _section(raw, "time", {"dt_h"}).get("dt_h")
+    cfg.pv_capacity_kw = float(_section(raw, "pv", {"capacity_kw"}).get("capacity_kw", 0.0))
+    cfg.wind_capacity_kw = float(_section(raw, "wind", {"capacity_kw"}).get("capacity_kw", 0.0))
     load = raw.pop("load", None) or {}
     unknown = set(load) - {"peak_kw", "tiers", "model", "it", "cooling", "ups"}
     if unknown:
@@ -199,12 +236,14 @@ def config_from_dict(raw: dict[str, Any], base_dir: Path | None = None) -> Syste
     cfg.bess = BessConfig(**_known(BessConfig, raw.pop("bess", None) or {}, "bess"))
     cfg.grid = GridConfig(**_known(GridConfig, raw.pop("grid", None) or {}, "grid"))
     cfg.genset = GensetConfig(**_known(GensetConfig, raw.pop("genset", None) or {}, "genset"))
-    cfg.reserve_requirement_pu = float((raw.pop("reserve", None) or {}).get("requirement_pu", 0.0))
-    ts = (raw.pop("timeseries", None) or {}).get("path")
+    cfg.reserve_requirement_pu = float(_section(raw, "reserve", {"requirement_pu"}).get("requirement_pu", 0.0))
+    ts = _section(raw, "timeseries", {"path"}).get("path")
     if ts:
         p = Path(ts)
         cfg.timeseries_path = str(p if p.is_absolute() or base_dir is None else base_dir / p)
-    cfg.state_machine = raw.pop("state_machine", None) or {"type": "rule_based"}
+    cfg.state_machine = _section(
+        raw, "state_machine", {"type", "params", "entry_point", "state_map", "transitions", "max_segments"},
+    ) or {"type": "rule_based"}
     if raw:
         raise ValueError(f"配置含未知顶层字段: {sorted(raw)}")
     cfg.validate()

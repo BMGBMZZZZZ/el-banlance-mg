@@ -245,7 +245,7 @@ state_machine:
 |---|---|---|---|
 | `load.it.peak_kw` | kW | 0 | `it_pu` 的基准 |
 | `load.it.priority` | – | 0 | IT 的切除优先级 |
-| `load.it.heat_pu` | kWth/kWe | 1.0 | 每 kW IT 电功率的发热量；1.0 即能量守恒，不是经验值 |
+| `load.it.heat_pu` | kWth/kWe | 1.0 | 每 kW IT 电功率的发热量，须大于 0；1.0 即能量守恒，不是经验值 |
 | `load.cooling.priority` | – | 1 | 制冷的切除优先级，**必须大于** `it.priority`（先切制冷后切 IT） |
 | `load.cooling.kwe_per_kwth` | [[°C, kWe/kWth], …] | 必填 | 制冷系统（冷机、冷却塔、水泵、末端）单位冷量电耗随环境温度的曲线。分段线性，区间外取端点值，只给一点即常数。低温端即自然冷却 |
 | `load.cooling.aux_kwe_per_kwth` | kWe/kWth | 0 | 蓄冷放冷无法替代的部分（末端风机、二次泵）。0 是中性值但偏乐观，配蓄冷时应按项目数据填写。曲线各点须不小于此值 |
@@ -256,7 +256,7 @@ state_machine:
 | `load.cooling.tes.loss_per_h` | 1/h | 0 | 静态损失率 |
 | `load.ups.e_kwh` | kWh | 0 | UPS 负荷侧可用电量（额定功率 × 后备时间）；0 = 无。初始为满 |
 | `load.ups.recharge_kw` | kW | `e_kwh > 0` 时必填 | 从母线回充的最大功率。项目数据，不提供默认值 |
-| `load.ups.tiers` | – | it_cooling 下 `[it]` | UPS 所带负荷分级；aggregate 模式下配 UPS 时必填 |
+| `load.ups.tiers` | – | it_cooling 下 `[it]` | UPS 所带负荷分级；aggregate 模式下配 UPS 时必填。含 `cooling` 时必须同时含 `it` |
 
 **模型**
 
@@ -274,7 +274,7 @@ state_machine:
 3. 剩余缺额：下网（受限值）→ 备用电源（若允许；不低于最小技术出力）。
 4. 仍有缺额时依次：停 UPS 回充 → 蓄冷放冷以减少制冷电耗（先于任何切负荷）→ 按优先级切负荷 → UPS 对所带分级的被切部分做桥接。
 5. 剩余余电：上网（受限值）→ 弃风光（按可用出力比例分摊）。
-6. 备用电源最小出力顶出的多余功率：储能吸收 → 弃风光 → 假负载 `dump_kw`。
+6. 备用电源最小出力顶出的多余功率：储能吸收（`bess_mode: idle` 时跳过）→ 弃风光 → 假负载 `dump_kw`。
 7. 蓄冷回充（仅 `auto` 且本区间无缺额）：依次取弃电、假负载、上网电量、下网裕度；不动储能和备用电源。
 8. 热平衡结算；更新储能、蓄冷、UPS 的能量。校验母线功率与热量闭合，残差写入 `balance_residual_kw`、`thermal_residual_kwth`。
 
