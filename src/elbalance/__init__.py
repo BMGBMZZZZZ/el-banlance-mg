@@ -12,7 +12,7 @@ from .fsm import (
 )
 from .metrics import summarize
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "SystemConfig", "load_config", "simulate", "SimulationResult", "summarize",
     "INTERFACE_VERSION", "Directive", "Observation", "StateMachine",

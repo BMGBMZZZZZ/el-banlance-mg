@@ -33,10 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     gp.add_argument("--seed", type=int, default=0)
     gp.add_argument("--outage", type=_outage, action="append", default=[],
                     metavar="START:LEN", help="电网停电窗口（步序号:步数），可重复")
+    gp.add_argument("--aidc", action="store_true", help="附加 it_pu、ambient_c 列（it_cooling 模式用）")
 
     args = ap.parse_args(argv)
     if args.cmd == "gen-profile":
-        df = synthetic_profiles(args.days, args.dt_h, args.seed, args.outage)
+        df = synthetic_profiles(args.days, args.dt_h, args.seed, args.outage, aidc=args.aidc)
         Path(args.path).parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(args.path, index=False)
         print(f"已写入 {args.path}（{len(df)} 步）")
@@ -49,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     if not args.no_timeseries:
         res.timeseries.to_csv(out / "timeseries.csv", index=False, float_format="%.6g")
+        if res.segments is not None:  # 多分段步的逐段明细
+            res.segments.to_csv(out / "segments.csv", index=False, float_format="%.6g")
     print(format_summary(summary))
     print(f"\n结果已写入 {out}/")
     return 0

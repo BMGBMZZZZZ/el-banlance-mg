@@ -11,10 +11,12 @@ def synthetic_profiles(
     seed: int = 0,
     outages: list[tuple[int, int]] | None = None,
     start: str = "2025-01-01",
+    aidc: bool = False,
 ) -> pd.DataFrame:
     """生成 pv_pu / wind_pu / load_pu / grid_available 时序。
 
     outages: [(起始步, 持续步数)] 电网停电窗口。
+    aidc: True 时不输出 load_pu，改为输出 it_pu 与 ambient_c（供 load.model = it_cooling 使用）。
     """
     rng = np.random.default_rng(seed)
     per_day = int(round(24 / dt_h))
@@ -38,8 +40,15 @@ def synthetic_profiles(
     grid = np.ones(n, int)
     for s, length in outages or []:
         grid[s : s + length] = 0
-    return pd.DataFrame({
+    df = pd.DataFrame({
         "timestamp": pd.date_range(start, periods=n, freq=pd.Timedelta(hours=dt_h)),
         "pv_pu": pv.round(5), "wind_pu": wind.round(5),
         "load_pu": np.clip(load, 0, 1).round(5), "grid_available": grid,
     })
+    if aidc:
+        # 环境温度：年均 12 °C、年较差 ±13 °C、日较差 ±5 °C，叠加日级随机扰动（示意）
+        ambient = (12 + 13 * np.sin(2 * np.pi * (day - 105) / 365) + 5 * np.sin(2 * np.pi * (hour - 9) / 24)
+                   + np.repeat(rng.normal(0, 2.5, days), per_day))
+        df = df.rename(columns={"load_pu": "it_pu"})
+        df.insert(4, "ambient_c", ambient.round(2))
+    return df

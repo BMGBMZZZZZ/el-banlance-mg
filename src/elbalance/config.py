@@ -55,6 +55,53 @@ class GensetConfig:
 
 
 @dataclass
+class ItConfig:
+    """IT 负荷（仅 load.model = it_cooling）。it_kw 定义在 UPS 输入侧（母线侧），已含 UPS 与配电损耗。"""
+
+    peak_kw: float = 0.0  # it_pu 的基准
+    priority: int = 0  # 切除优先级，须小于 cooling.priority
+    heat_pu: float = 1.0  # 每 kW IT 电功率的发热量 [kWth/kWe]；1.0 即能量守恒
+
+
+@dataclass
+class TesConfig:
+    """热缓冲：蓄冷罐，可合并计入允许温升对应的热惯性预算。单位为冷量 kWth / kWhth。"""
+
+    e_rated_kwhth: float = 0.0  # 可用冷量；0 = 无
+    q_charge_max_kwth: float = float("inf")
+    q_discharge_max_kwth: float = float("inf")
+    soc_init: float = 1.0  # 假设应急蓄冷罐平时保持满
+    loss_per_h: float = 0.0  # 静态损失率（对当前蓄冷量）
+
+
+@dataclass
+class CoolingConfig:
+    priority: int = 1
+    # 制冷系统单位冷量电耗曲线 [[环境温度 °C, kWe/kWth], ...]，分段线性、区间外取端点值；必填
+    kwe_per_kwth: list = field(default_factory=list)
+    aux_kwe_per_kwth: float = 0.0  # 蓄冷放冷无法替代的部分（末端风机、水泵）
+    tes: TesConfig = field(default_factory=TesConfig)
+
+
+@dataclass
+class UpsConfig:
+    """UPS 电池：母线上的无损小储能，仅为所带分级的缺额做桥接。初始为满。"""
+
+    tiers: list | None = None  # 所带负荷分级；it_cooling 模式默认 [it]
+    e_kwh: float = 0.0  # 负荷侧可用电量；0 = 无 UPS
+    recharge_kw: float | None = None  # 从母线回充的最大功率；e_kwh > 0 时必填（项目数据，不给默认值）
+
+
+@dataclass
+class ForecastConfig:
+    horizon_h: float = 0.0  # 前瞻时长；0 = 关闭
+    source: str = "perfect"  # perfect | persistence | columns
+    persistence_lag_h: float = 24.0  # 0 = 保持当前值
+    grid: str = "none"  # none | perfect | columns
+    signals: list = field(default_factory=list)  # 需要前瞻的 signals 列名
+
+
+@dataclass
 class SystemConfig:
     name: str = "case"
     dt_h: float | None = None  # 步长；None 时由时间戳推断
@@ -66,6 +113,11 @@ class SystemConfig:
     grid: GridConfig = field(default_factory=GridConfig)
     genset: GensetConfig = field(default_factory=GensetConfig)
     reserve_requirement_pu: float = 0.0  # 上备用需求，基准 = 当步实供负荷
+    load_model: str = "aggregate"  # aggregate | it_cooling
+    it: ItConfig = field(default_factory=ItConfig)
+    cooling: CoolingConfig = field(default_factory=CoolingConfig)
+    ups: UpsConfig = field(default_factory=UpsConfig)
+    forecast: ForecastConfig = field(default_factory=ForecastConfig)
     timeseries_path: str | None = None
     state_machine: dict[str, Any] = field(default_factory=lambda: {"type": "rule_based"})
 
@@ -77,6 +129,36 @@ class SystemConfig:
             raise ValueError("负荷分级名称不能重复")
         if self.genset.p_min_kw > self.genset.p_max_kw:
             raise ValueError("genset.p_min_kw 不能大于 p_max_kw")
+        if self.load_model not in ("aggregate", "it_cooling"):
+            raise ValueError(f"load.model 须为 aggregate 或 it_cooling，得到 {self.load_model!r}")
+        if self.load_model == "it_cooling":
+            c = self.cooling
+            if not c.kwe_per_kwth:
+                raise ValueError("it_cooling 模式必须给出 load.cooling.kwe_per_kwth 曲线")
+            temps = [float(pt[0]) for pt in c.kwe_per_kwth]
+            if any(b <= a for a, b in zip(temps, temps[1:])):
+                raise ValueError("load.cooling.kwe_per_kwth 的温度须严格递增")
+            if c.aux_kwe_per_kwth < 0 or any(pt[1] < c.aux_kwe_per_kwth for pt in c.kwe_per_kwth):
+                raise ValueError("load.cooling.kwe_per_kwth 各点须不小于 aux_kwe_per_kwth，且均非负")
+            if not c.priority > self.it.priority:
+                raise ValueError("load.cooling.priority 须大于 load.it.priority（先切制冷后切 IT）")
+            if not 0 <= c.tes.soc_init <= 1:
+                raise ValueError("load.cooling.tes.soc_init 须在 0–1")
+            if min(c.tes.e_rated_kwhth, c.tes.q_charge_max_kwth, c.tes.q_discharge_max_kwth) < 0:
+                raise ValueError("load.cooling.tes 的容量与速率须非负")
+        u = self.ups
+        if u.e_kwh > 0:
+            if u.recharge_kw is None or u.recharge_kw < 0:
+                raise ValueError("load.ups.e_kwh > 0 时必须给出非负的 load.ups.recharge_kw")
+            if not u.tiers or set(u.tiers) - {t.name for t in self.tiers}:
+                raise ValueError("load.ups.tiers 缺失或含未定义的负荷分级")
+        f = self.forecast
+        if f.source not in ("perfect", "persistence", "columns"):
+            raise ValueError(f"forecast.source 须为 perfect/persistence/columns，得到 {f.source!r}")
+        if f.grid not in ("none", "perfect", "columns"):
+            raise ValueError(f"forecast.grid 须为 none/perfect/columns，得到 {f.grid!r}")
+        if f.horizon_h < 0 or f.persistence_lag_h < 0:
+            raise ValueError("forecast.horizon_h 与 persistence_lag_h 须非负")
 
 
 def _known(cls, data: dict[str, Any], where: str) -> dict[str, Any]:
@@ -93,9 +175,27 @@ def config_from_dict(raw: dict[str, Any], base_dir: Path | None = None) -> Syste
     cfg.pv_capacity_kw = float((raw.pop("pv", None) or {}).get("capacity_kw", 0.0))
     cfg.wind_capacity_kw = float((raw.pop("wind", None) or {}).get("capacity_kw", 0.0))
     load = raw.pop("load", None) or {}
+    unknown = set(load) - {"peak_kw", "tiers", "model", "it", "cooling", "ups"}
+    if unknown:
+        raise ValueError(f"配置 load 含未知字段: {sorted(unknown)}")
     cfg.load_peak_kw = float(load.get("peak_kw", 0.0))
     if load.get("tiers"):
         cfg.tiers = [LoadTier(**_known(LoadTier, t, "load.tiers")) for t in load["tiers"]]
+    cfg.load_model = load.get("model", "aggregate")
+    cfg.it = ItConfig(**_known(ItConfig, load.get("it") or {}, "load.it"))
+    cool = dict(load.get("cooling") or {})
+    tes = TesConfig(**_known(TesConfig, cool.pop("tes", None) or {}, "load.cooling.tes"))
+    cfg.cooling = CoolingConfig(**_known(CoolingConfig, cool, "load.cooling"), tes=tes)
+    cfg.ups = UpsConfig(**_known(UpsConfig, load.get("ups") or {}, "load.ups"))
+    if cfg.load_model == "it_cooling":
+        if {t.name for t in cfg.tiers} & {"it", "cooling"}:
+            raise ValueError("it_cooling 模式下 it / cooling 为保留分级名，不能出现在 load.tiers")
+        # IT 与制冷作为 share=0 的保留分级接入现有切负荷机制；其需求由引擎逐步计算
+        cfg.tiers = cfg.tiers + [
+            LoadTier("cooling", cfg.cooling.priority, 0.0), LoadTier("it", cfg.it.priority, 0.0)]
+        if cfg.ups.tiers is None:
+            cfg.ups.tiers = ["it"]
+    cfg.forecast = ForecastConfig(**_known(ForecastConfig, raw.pop("forecast", None) or {}, "forecast"))
     cfg.bess = BessConfig(**_known(BessConfig, raw.pop("bess", None) or {}, "bess"))
     cfg.grid = GridConfig(**_known(GridConfig, raw.pop("grid", None) or {}, "grid"))
     cfg.genset = GensetConfig(**_known(GensetConfig, raw.pop("genset", None) or {}, "genset"))

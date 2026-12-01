@@ -1,0 +1,32 @@
+# AIDC 演示算例（v0.2 全部功能）：IT/制冷分开建模 + 蓄冷 + UPS + 预测 + 步内分段状态机。
+# 曲线为合成数据，所有容量、曲线、时长均为示意值，非工程数据。
+# 运行：PYTHONPATH=examples elbalance run examples/aidc.yaml -o out/aidc
+name: demo-aidc-v02
+timeseries: {path: aidc_profiles.csv}   # 15 min 步长，30 天
+pv:   {capacity_kw: 60000}
+wind: {capacity_kw: 40000}
+load:
+  model: it_cooling
+  it: {peak_kw: 24000, priority: 0, heat_pu: 1.0}
+  cooling:
+    priority: 1
+    kwe_per_kwth: [[5, 0.06], [15, 0.10], [25, 0.20], [35, 0.30]]   # 低温端为自然冷却
+    aux_kwe_per_kwth: 0.04
+    tes: {e_rated_kwhth: 6000, q_charge_max_kwth: 4000, q_discharge_max_kwth: 24000}
+  ups: {e_kwh: 4000, recharge_kw: 2400}     # 约 10 min @ 24 MW
+bess:
+  e_rated_kwh: 80000
+  p_charge_max_kw: 20000
+  p_discharge_max_kw: 20000
+  eta_charge: 0.94
+  eta_discharge: 0.94
+  soc_min: 0.10
+  soc_max: 0.95
+  soc_init: 0.50
+grid: {import_limit_kw: 32000, export_limit_kw: 0}
+genset: {p_max_kw: 30000, p_min_kw: 3000}
+forecast: {horizon_h: 4, source: perfect, grid: none}
+state_machine:
+  type: external
+  entry_point: "segment_fsm_stub:SegmentStateMachine"
+  params: {transfer_s: 10, genset_start_s: 60, chiller_restart_s: 300, reserve_soc: 0.30}

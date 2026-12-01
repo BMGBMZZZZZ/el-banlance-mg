@@ -7,20 +7,25 @@
 外部状态机接入不需要依赖本包：step() 可以返回
     - Directive 实例；
     - dict（字段同 Directive，至少含 "state"）；
-    - str（仅状态名），此时由配置里的 state_map 把状态名映射为策略参数。
+    - str（仅状态名），此时由配置里的 state_map 把状态名映射为策略参数；
+    - list（v0.2）：按时间顺序的步内分段，每项为上述任一形式并带 duration_s [s]，
+      最后一项占满本步剩余时间。跨步的定时器由状态机自己维护。
 观测量可用 Observation.as_dict() 转为纯 dict 传给外部实现。
 """
 from __future__ import annotations
 
+import fnmatch
 import importlib
-from dataclasses import asdict, dataclass, field, fields
+import math
+from dataclasses import dataclass, field, fields
 from typing import Any, Mapping, Protocol, runtime_checkable
 
 from .config import SystemConfig
 
-INTERFACE_VERSION = "0.1"
+INTERFACE_VERSION = "0.2"
 
 BESS_MODES = ("auto", "idle", "setpoint")
+TES_MODES = ("auto", "setpoint")
 
 
 @dataclass
@@ -38,9 +43,22 @@ class Observation:
     prev_state: str | None
     prev: Mapping[str, float]  # 上一步结果行（首步为空 dict），键同输出时序列名
     signals: Mapping[str, float]  # 时序 CSV 中的其余列（电价、调度限电指令等），原样透传
+    # 前瞻窗口：{量名: [后续各步的值]}，第 j 个元素对应第 step+1+j 步；数据末尾截短不补值。
+    # 键：pv_avail_kw、wind_avail_kw、load_demand_kw（it_cooling 另有 it_demand_kw、cooling_demand_kw、
+    # ambient_c）、grid_available（forecast.grid != none 时）、signals: {名: [...]}。未启用时为空 dict。
+    forecast: Mapping[str, Any] = field(default_factory=dict)
+    it_demand_kw: float | None = None  # 以下 5 项仅在对应功能启用时非 None
+    cooling_demand_kw: float | None = None  # 名义制冷电功率（未计蓄冷动作）
+    ambient_c: float | None = None
+    tes_soc: float | None = None  # 步初热缓冲状态 [pu]
+    ups_soc: float | None = None  # 步初 UPS 电量 [pu]
+    interface_version: str = INTERFACE_VERSION
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        """纯数据 dict（浅拷贝），供不依赖本包的外部状态机使用。"""
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        out["prev"], out["signals"], out["forecast"] = dict(self.prev), dict(self.signals), dict(self.forecast)
+        return out
 
 
 @dataclass
@@ -59,10 +77,18 @@ class Directive:
     genset_enabled: bool = False
     shed_tiers: tuple[str, ...] = ()  # 主动切除的负荷分级名称
     params: dict[str, Any] = field(default_factory=dict)  # 预留扩展，引擎不解释
+    duration_s: float | None = None  # 步内分段时长 [s]；None = 占满本步剩余时间
+    re_enabled: bool = True  # False = 风光脱网（防孤岛跳闸、母线失压、重并网延时），可用出力记为弃电
+    tes_mode: str = "auto"  # auto: 不主动充放，仅用余量回充；setpoint: 按给定冷量
+    tes_setpoint_kwth: float = 0.0  # 仅 setpoint；正 = 放冷，负 = 充冷
 
     def __post_init__(self) -> None:
         if self.bess_mode not in BESS_MODES:
             raise ValueError(f"bess_mode 须为 {BESS_MODES}，得到 {self.bess_mode!r}")
+        if self.tes_mode not in TES_MODES:
+            raise ValueError(f"tes_mode 须为 {TES_MODES}，得到 {self.tes_mode!r}")
+        if self.duration_s is not None and not (math.isfinite(self.duration_s) and self.duration_s >= 0):
+            raise ValueError(f"duration_s 须为有限非负数，得到 {self.duration_s!r}")
         self.shed_tiers = tuple(self.shed_tiers)
 
     @classmethod
@@ -172,20 +198,57 @@ class ScheduleStateMachine:
 
 
 class _Adapter:
-    """把任意外部实现的返回值规范化为 Directive。"""
+    """把任意外部实现的返回值规范化为 Directive 或 Directive 列表（步内分段）。"""
 
-    def __init__(self, inner: Any, state_map: Mapping[str, Mapping[str, Any]] | None) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        state_map: Mapping[str, Mapping[str, Any]] | None,
+        transitions: list[Mapping[str, Any]] | None = None,
+        max_segments: int = 256,
+    ) -> None:
         if not callable(getattr(inner, "step", None)):
             raise TypeError("状态机对象须实现 step(obs)")
         self.inner = inner
         self.state_map = {k: dict(v or {}) for k, v in (state_map or {}).items()}
+        self.max_segments = int(max_segments)
+        # 转移表：只返回单一状态的状态机发生 from→to 切换时，在步初插入 via 过渡段
+        self.transitions: list[tuple[str, str, list[Directive]]] = []
+        for rule in transitions or []:
+            unknown = set(rule) - {"from", "to", "via"}
+            if unknown or not rule.get("via"):
+                raise ValueError(f"transitions 规则须含非空 via，且只能有 from/to/via 字段: {dict(rule)}")
+            via = [self._one(v) for v in rule["via"]]
+            if any(v.duration_s is None for v in via):
+                raise ValueError("transitions.via 的每一段都必须给出 duration_s")
+            self.transitions.append((str(rule.get("from", "*")), str(rule.get("to", "*")), via))
 
     def reset(self, config: SystemConfig) -> None:
         if callable(getattr(self.inner, "reset", None)):
             self.inner.reset(config)
 
-    def step(self, obs: Observation) -> Directive:
+    def step(self, obs: Observation) -> Directive | list[Directive]:
         out = self.inner.step(obs)
+        if isinstance(out, (list, tuple)):
+            if not out:
+                raise ValueError(f"第 {obs.step} 步：状态机返回了空的分段列表")
+            if len(out) > self.max_segments:
+                raise ValueError(f"第 {obs.step} 步：分段数 {len(out)} 超过 max_segments={self.max_segments}")
+            if any(isinstance(item, str) for item in out[:-1]):
+                raise TypeError("分段列表中只有最后一项可以是状态名字符串（其余项须带 duration_s）")
+            return [self._one(item) for item in out]
+        d = self._one(out)
+        if obs.prev_state is not None and d.state != obs.prev_state:
+            for src, dst, via in self.transitions:
+                if fnmatch.fnmatchcase(obs.prev_state, src) and fnmatch.fnmatchcase(d.state, dst):
+                    if sum(v.duration_s for v in via) >= obs.dt_h * 3600.0:
+                        raise ValueError(
+                            f"转移 {obs.prev_state}->{d.state} 的 via 总时长不小于步长；"
+                            "跨步序列须由状态机自己用分段列表实现")
+                    return via + [d]
+        return d
+
+    def _one(self, out: Any) -> Directive:
         if isinstance(out, Directive):
             return out
         if isinstance(out, str):
@@ -206,6 +269,8 @@ def build_state_machine(spec: Mapping[str, Any] | StateMachine | None) -> StateM
         params: {...}                  传给构造函数
         entry_point: "pkg.module:attr" 仅 external；attr 为类或工厂函数，以 **params 调用
         state_map: {STATE: {Directive 字段}}  状态名 → 策略参数的映射（可选）
+        transitions: [{from, to, via: [{state, duration_s, ...}]}]  转移表（可选），from/to 为 fnmatch 模式
+        max_segments: 每步分段数上限（默认 256）
     """
     if spec is None:
         spec = {"type": "rule_based"}
@@ -224,4 +289,4 @@ def build_state_machine(spec: Mapping[str, Any] | StateMachine | None) -> StateM
         inner = getattr(importlib.import_module(module), attr)(**params)
     else:
         raise ValueError(f"未知状态机类型: {kind!r}")
-    return _Adapter(inner, spec.get("state_map"))
+    return _Adapter(inner, spec.get("state_map"), spec.get("transitions"), spec.get("max_segments", 256))
