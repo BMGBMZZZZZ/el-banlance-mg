@@ -1,0 +1,132 @@
+{
+ "schema": "dispatch-case.v1",
+ "id": "year-synth-island",
+ "title": "合成算例：全年 8760 h 孤网起算（储能 + 光伏 + 柴发，分级切负荷）",
+ "dataClass": "synthetic",
+ "horizon": {
+  "hours": 8760,
+  "stepMin": 60
+ },
+ "profiles": {
+  "file": "profiles.csv"
+ },
+ "fsm": {
+  "islandId": "ISLAND-SIM",
+  "init": {
+   "projectType": "grid_tied",
+   "initialMode": "I",
+   "approved": true
+  },
+  "config": {
+   "reference": {
+    "kind": "ess",
+    "id": "ESS1"
+   },
+   "pccSwitchId": "PCC",
+   "switches": [
+    {
+     "id": "PCC",
+     "closed": false
+    }
+   ],
+   "sources": [
+    {
+     "id": "ESS1",
+     "kind": "ess",
+     "online": true
+    },
+    {
+     "id": "PV1",
+     "kind": "pv",
+     "online": true
+    }
+   ],
+   "storage": [
+    {
+     "id": "ESS1",
+     "baseMWh": 1,
+     "energyMWh": 0.54,
+     "minMWh": 0.1,
+     "maxMWh": 1,
+     "chargeEfficiency": 0.95,
+     "dischargeEfficiency": 0.95,
+     "chargeMaxMW": 0.45,
+     "dischargeMaxMW": 1.5
+    }
+   ],
+   "soc": {
+    "ids": [
+     "ESS1"
+    ],
+    "bs": null,
+    "shed": 0.25,
+    "start": 0.5,
+    "delta": 0.01
+   },
+   "startUnit": "DG1",
+   "autoStartPermitted": true,
+   "units": [
+    {
+     "id": "DG1",
+     "phase": "OFF",
+     "offSinceMs": -1800000,
+     "minOffMs": 1800000,
+     "minOnMs": 900000,
+     "startMs": 120000,
+     "warmMs": 120000,
+     "coolMs": 180000
+    }
+   ],
+   "loads": [
+    {
+     "id": "LOAD_CRIT",
+     "stage": "never",
+     "served": true
+    },
+    {
+     "id": "LOAD_FLEX",
+     "stage": 1,
+     "served": true,
+     "restoreHoldMin": 10
+    }
+   ],
+   "restMs": 300000,
+   "autoShedPermitted": true
+  }
+ },
+ "policy": {
+  "storage": {
+   "chargeHours": [
+    [
+     10,
+     14
+    ]
+   ],
+   "dischargeHours": [
+    [
+     18,
+     22
+    ]
+   ],
+   "gridReserveSoc": 0.6
+  },
+  "pcc": {
+   "maxImportMW": 1.5,
+   "maxExportMW": 0.0
+  },
+  "island": {
+   "unitRangeMW": [
+    0.35,
+    1.4
+   ],
+   "rechargeToSoc": 0.6,
+   "resyncDelayMin": 0.5,
+   "unloadDelayMin": 5,
+   "unloadMin": 1,
+   "closeDelayMin": 0.5,
+   "feedbackGridMin": 0.5,
+   "minGapMin": 120
+  }
+ },
+ "outages": []
+}

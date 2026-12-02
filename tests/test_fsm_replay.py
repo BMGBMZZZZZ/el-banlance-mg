@@ -48,3 +48,19 @@ def test_full_year_replay_completes_and_closes(name, outages, tmp_path):
     assert done.count("U01") == done.count("U04") == done.count("U07") == outages
     assert not [t for t in result["transitions"] if t["status"] != "committed"]
     assert not result["findings"]
+
+
+def test_island_start_full_year_replay(tmp_path):
+    """v0.2 孤网起算：全年孤网（储能 + 光伏 + 柴发），回放跑完全程、电量闭合、没有并网时段。"""
+    _need()
+    report = compile_case(ROOT / "examples" / "year-synth" / "case-island.json", tmp_path)
+    proc = subprocess.run(["node", str(FSM / "bin" / "fsm-mg.cjs"), str(tmp_path / "scenario.json"),
+                           "--output", str(tmp_path / "fsm.result.json")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    result = json.loads((tmp_path / "fsm.result.json").read_text(encoding="utf-8"))
+    res = verify(report, result)
+    assert res["ok"], res
+    assert result["modeHours"]["I"] == pytest.approx(8760) and result["modeHours"].get("G", 0) == 0
+    assert res["physicalENSMWh"] == 0 and not result["findings"]
+    done = [t["rule"] for t in result["transitions"] if t["status"] == "committed"]
+    assert "M01" not in done and done.count("U04") == 1

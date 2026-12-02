@@ -1,6 +1,6 @@
 [project]
 name = "elbalance"
-version = "0.1.0"
+version = "0.2.0"
 description = "微电网电力电量平衡的闭环调度宿主：把源荷曲线和失网窗口编译成 fsm-mg 场景"
 requires-python = ">=3.10"
 dependencies = []

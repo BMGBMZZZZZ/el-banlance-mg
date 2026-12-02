@@ -29,7 +29,7 @@
     },
     "fsm": {
       "type": "object", "required": ["islandId", "init", "config"],
-      "description": "原样写入 fsm-mg 场景的 islandId、init、config（设备、SOC 阈值、机组时间常数）"
+      "description": "原样写入 fsm-mg 场景的 islandId、init、config（设备、SOC 阈值、机组时间常数）。v0.2：init.initialMode 可为 G 或 I；为 I 时全时段孤网、参考源须为储能、不能给 outages。有可切负荷组（loads[].stage 为 1～3）时须给 config.restMs；孤网中 SOC 降到 soc.shed 的自动切负荷须 config.autoShedPermitted = true"
     },
     "policy": {
       "type": "object", "required": ["storage", "island"],
@@ -39,10 +39,21 @@
           "properties": {
             "chargeHours": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}},
             "dischargeHours": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}},
-            "gridReserveSoc": {"type": "number", "minimum": 0, "maximum": 1, "description": "并网态放电下限（SOC），留给失网桥接"}
+            "gridReserveSoc": {"type": "number", "minimum": 0, "maximum": 1, "description": "并网态放电下限（SOC），留给失网桥接"},
+            "reserveAtImportCap": {"type": "boolean", "default": true, "description": "v0.2：购电达到上限时允许放到 gridReserveSoc 以下（到 minMWh；设了 soc.bs 时到 SOC_bs）"}
           }
         },
-        "pcc": {"type": "object", "properties": {"maxImportMW": {"type": "number"}, "maxExportMW": {"type": "number"}}},
+        "pcc": {"type": "object", "properties": {"maxImportMW": {"type": "number"}, "maxExportMW": {"type": "number"},
+                "importLimit": {"enum": ["hard", "soft"], "default": "hard", "description": "v0.2：hard 为硬约束（先动用备用 SOC，再按级切负荷）；soft 为 v0.1 行为（只记 IMPORT_LIMIT_EXCEEDED）"}}},
+        "shed": {
+          "type": "object",
+          "description": "v0.2：分级切负荷与复电。负荷组按 fsm.config.loads[].stage 整组切除（从 1 级起），never 不切；复电从最深一级起",
+          "properties": {
+            "enabled": {"type": "boolean", "default": true, "description": "false 时容量不足只记标志（v0.1 行为）"},
+            "restoreIslandSoc": {"type": "number", "minimum": 0, "maximum": 1, "description": "孤网中恢复后仍须放电时复电要求的最低 SOC；默认 soc.shed + soc.delta（fsm-mg 门闩复位点）"},
+            "restoreMarginMW": {"type": "number", "minimum": 0, "default": 0, "description": "复电试算时储能放电和下网功率须留的裕度"}
+          }
+        },
         "island": {
           "type": "object",
           "properties": {
@@ -56,6 +67,7 @@
     },
     "outages": {
       "type": "array",
+      "description": "失网窗口，只用于从并网起算的算例",
       "items": {"type": "object", "required": ["id", "startMin", "endMin"],
                 "properties": {"id": {"type": "string"}, "startMin": {"type": "number"}, "endMin": {"type": "number"}}}
     }

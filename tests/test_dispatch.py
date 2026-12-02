@@ -7,7 +7,7 @@ import pytest
 
 from elbalance.__main__ import read_profile
 from elbalance.compile import to_scenario, totals
-from elbalance.dispatch import Dispatcher
+from elbalance.dispatch import EPS_MWH, Dispatcher
 
 EX = Path(__file__).resolve().parent.parent / "examples" / "year-synth"
 
@@ -41,10 +41,10 @@ def test_hand_check_charge_truncation():
     """手算：E = 0.6 MWh，E_max = 1.0，η_ch = 0.95，1 h 段 → 充电功率上限 (1.0 − 0.6)/(0.95 × 1) = 0.4211 MW。"""
     case, prof = load(hours=24)
     d = Dispatcher(case, prof)
-    assert d._limit(-0.45, 0.6, 60.0, d.e_reserve) == pytest.approx(-(0.4 - 1e-9) / 0.95, abs=1e-12)
+    assert d._limit(-0.45, 0.6, 60.0, d.e_reserve) == pytest.approx(-(0.4 - EPS_MWH) / 0.95, abs=1e-12)
     assert d._energy_after(0.6, -0.4 / 0.95, 60.0) == pytest.approx(1.0)
     # 放电：留 0.6 的并网预留，E = 0.8 → 上限 (0.8 − 0.6) × 0.95 / 1 = 0.19 MW
-    assert d._limit(1.5, 0.8, 60.0, d.e_reserve) == pytest.approx((0.2 - 1e-9) * 0.95, abs=1e-12)
+    assert d._limit(1.5, 0.8, 60.0, d.e_reserve) == pytest.approx((0.2 - EPS_MWH) * 0.95, abs=1e-12)
 
 
 def test_hand_check_soc_start_crossing():
@@ -52,7 +52,7 @@ def test_hand_check_soc_start_crossing():
     case, prof = load("case-stress.json")
     segs, acts = Dispatcher(case, prof).run()
     cut = next(s for s in segs if s.start == 291900.0)
-    assert cut.end - cut.start == pytest.approx((1.0 - 1e-9 - 0.5) * 0.95 / 1.248065 * 60, abs=1e-6)
+    assert cut.end - cut.start == pytest.approx((1.0 - EPS_MWH - 0.5) * 0.95 / 1.248065 * 60, abs=1e-6)
     u02 = next(a for a in acts if a.kind == "U02" and a.time > 291900)
     assert u02.time == 291925.0   # 22.835 + 启动 2 min，向上取到 0.5 min 网格
 

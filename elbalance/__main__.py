@@ -46,17 +46,19 @@ def compile_case(case_path: Path, out: Path) -> dict:
     (out / "scenario.json").write_text(json.dumps(to_scenario(case, segs, acts), ensure_ascii=False), encoding="utf-8")
     with open(out / "dispatch.segments.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["startMin", "endMin", "mode", "demandMW", "renewableAvailableMW", "renewableMW", "storageMW",
-                    "dieselMW", "gridMW", "energyEndMWh", "flags"])
+        w.writerow(["startMin", "endMin", "mode", "demandMW", "servedMW", "shedGroups", "renewableAvailableMW",
+                    "renewableMW", "storageMW", "dieselMW", "gridMW", "energyEndMWh", "flags"])
         for s in segs:
-            w.writerow([s.start, s.end, s.mode, sum(s.demand.values()), sum(s.pv_avail.values()), sum(s.pv.values()),
-                        s.ess, s.dg, s.grid, s.energy_end,
+            shed = [g for g, v in s.served.items() if v == 0.0 and s.demand[g] > 0]
+            w.writerow([s.start, s.end, s.mode, sum(s.demand.values()), sum(s.served.values()), "|".join(shed),
+                        sum(s.pv_avail.values()), sum(s.pv.values()), s.ess, s.dg, s.grid, s.energy_end,
                         "|".join(f for f in s.flags if f not in ("NO_FRAME", "SOC_START_SPLIT"))])
     report = {"schema": "dispatch-report.v1", "producer": f"el-banlance-mg {__version__}", "caseId": case["id"],
               "dataClass": case.get("dataClass"), "horizon": case["horizon"], "segments": len(segs),
-              "totals": totals(segs),
+              "initialMode": case["fsm"]["init"].get("initialMode", "G"),
+              "totals": totals(segs, case["fsm"]["config"]["storage"][0]["baseMWh"]),
               "outages": [{"id": o["id"], "startMin": o["startMin"], "endMin": o["endMin"]} for o in case.get("outages", [])],
-              "actions": [{"timeMin": a.time, "kind": a.kind, "outage": a.outage} for a in acts],
+              "actions": [{"timeMin": a.time, "kind": a.kind, "outage": a.outage, "ids": a.ids} for a in acts],
               "flags": sorted({f for s in segs for f in s.flags} - {"NO_FRAME", "SOC_START_SPLIT"})}
     (out / "dispatch.report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     return report
