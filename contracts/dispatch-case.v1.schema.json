@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dispatch-case.v1",
+  "title": "调度算例输入",
+  "type": "object",
+  "required": ["schema", "id", "horizon", "profiles", "fsm", "policy"],
+  "properties": {
+    "schema": {"const": "dispatch-case.v1"},
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "dataClass": {"enum": ["synthetic", "project"]},
+    "horizon": {
+      "type": "object", "required": ["hours", "stepMin"],
+      "properties": {"hours": {"type": "number", "exclusiveMinimum": 0}, "stepMin": {"type": "number", "exclusiveMinimum": 0}}
+    },
+    "profiles": {
+      "type": "object", "required": ["file"],
+      "properties": {
+        "file": {"type": "string", "description": "CSV，相对算例文件；每行一个步长，列名为负荷组和新能源电源的 id，单位 MW"},
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["startHour", "endHour", "factors"],
+            "properties": {"id": {"type": "string"}, "startHour": {"type": "number"}, "endHour": {"type": "number"},
+                           "factors": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}}}
+          }
+        }
+      }
+    },
+    "fsm": {
+      "type": "object", "required": ["islandId", "init", "config"],
+      "description": "原样写入 fsm-mg 场景的 islandId、init、config（设备、SOC 阈值、机组时间常数）"
+    },
+    "policy": {
+      "type": "object", "required": ["storage", "island"],
+      "properties": {
+        "storage": {
+          "type": "object",
+          "properties": {
+            "chargeHours": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}},
+            "dischargeHours": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}},
+            "gridReserveSoc": {"type": "number", "minimum": 0, "maximum": 1, "description": "并网态放电下限（SOC），留给失网桥接"}
+          }
+        },
+        "pcc": {"type": "object", "properties": {"maxImportMW": {"type": "number"}, "maxExportMW": {"type": "number"}}},
+        "island": {
+          "type": "object",
+          "properties": {
+            "unitRangeMW": {"type": "array", "minItems": 2, "maxItems": 2, "description": "柴发在线时的可达出力范围 [min, max]"},
+            "rechargeToSoc": {"type": "number"}, "resyncDelayMin": {"type": "number"}, "unloadDelayMin": {"type": "number"},
+            "unloadMin": {"type": "number"}, "closeDelayMin": {"type": "number"}, "feedbackGridMin": {"type": "number"},
+            "minGapMin": {"type": "number"}
+          }
+        }
+      }
+    },
+    "outages": {
+      "type": "array",
+      "items": {"type": "object", "required": ["id", "startMin", "endMin"],
+                "properties": {"id": {"type": "string"}, "startMin": {"type": "number"}, "endMin": {"type": "number"}}}
+    }
+  }
+}
