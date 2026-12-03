@@ -38,7 +38,7 @@ def to_scenario(case: dict, segs: list[Segment], acts: list[Action]) -> dict:
     cfg = base["config"]
     ess_id = cfg["storage"][0]["id"]
     unit_id = cfg["units"][0]["id"] if cfg.get("units") else None
-    pcc = cfg["pccSwitchId"]
+    pcc = cfg.get("pccSwitchId")   # 纯离网项目没有并网点（不会出现失网、再并网动作）
     rng = case["policy"]["island"].get("unitRangeMW", [0.0, 0.0])
     st = cfg["storage"][0]
     frames: dict[float, dict] = {}

@@ -135,3 +135,20 @@ def test_invalid_reserve_is_rejected(reserve, msg):
     case["policy"]["shed"]["reserve"] = reserve
     with pytest.raises(ValueError, match=msg):
         Dispatcher(case, PROFILE)
+
+
+def test_off_grid_project_without_pcc(tmp_path):
+    """纯离网项目（projectType = off_grid）：没有并网点开关、不给 pccSwitchId；fsm-mg 要求 soc.bs 在放电下限与
+    soc.shed 之间（黑启动预留）。宿主放电下限随之取 SOC_bs，本算例不触及，切负荷与复电时刻同上。"""
+    case = reserve_case()
+    cfg = case["fsm"]["config"]
+    case["fsm"]["init"]["projectType"] = "off_grid"
+    cfg.pop("pccSwitchId")
+    cfg["switches"] = []
+    cfg["soc"]["bs"] = 0.15
+    segs, acts = Dispatcher(case, PROFILE).run()
+    assert "pccSwitchId" not in to_scenario(case, segs, acts)["config"]
+    result, res, proc = replay(case, segs, acts, tmp_path)
+    assert res["ok"] and res["findings"]["other"] == [], (res, proc.stderr[-500:])
+    done = [(round(x["timeMin"], 6), x["rule"], x.get("ids")) for x in result["transitions"] if x["status"] == "committed"]
+    assert done == [(30.0, "L01", ["X"]), (90.0, "L01", ["F"]), (125.0, "L02", ["F"]), (206.5, "L02", ["X"])]

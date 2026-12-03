@@ -50,7 +50,7 @@ python -m pytest -q
 
 | 方式 | 规则 |
 |---|---|
-| 起算【v0.2】 | `fsm.init.initialMode` 为 `G` 时从并网起算，可给失网窗口；为 `I` 时全时段孤网（纯离网项目，或并离网项目的全年孤网评估），参考源须为储能，不能给失网窗口 |
+| 起算【v0.2】 | `fsm.init.initialMode` 为 `G` 时从并网起算，可给失网窗口；为 `I` 时全时段孤网（纯离网项目，或并离网项目的全年孤网评估），参考源须为储能，不能给失网窗口。【v0.3】纯离网项目（`projectType: "off_grid"`）可以不给 `pccSwitchId`、不设并网点开关；fsm-mg 要求这类项目设黑启动预留 `soc.bs`（放电下限 < SOC_bs < soc.shed），宿主的放电下限随之取 SOC_bs |
 | 并网 | 1. 充电时段按最大功率充；放电时段只抵下网，不向电网反送。2. 越上网限值时加大充电，越下网限值时加大放电。3. 按段长和能量余量截断储能功率，放电下限取 `gridReserveSoc`，留给失网桥接。4. 仍越上网限值则弃新能源 |
 | 购电上限【v0.2】 | 默认硬约束（`policy.pcc.importLimit: "hard"`）。仍越下网限值时：先动用备用 SOC，放到 `minMWh`（设了 `soc.bs` 时到 SOC_bs，与 fsm-mg 的并网态预留一致）；仍不够则在段首按级切负荷，切到不越限为止。`"soft"` 为 v0.1 行为，只记 `IMPORT_LIMIT_EXCEEDED` |
 | 孤网 | 储能作平衡源。柴发在线时出力 = clamp(净负荷 + 回充功率, min, max)。储能快充满时先降柴发，再弃新能源 |
@@ -79,6 +79,7 @@ python -m pytest -q
 | 【v0.3】一二级负荷备用与步内复电：E0 = 6 MWh，soc.shed = 0.2，F 受保护 1 h（峰值 2 MW），η = 1 | E_res = 2 + 1 × 2 = 4 MWh（SOC 0.4），门槛 4.1 MWh。0～30 min 放 4 MW 到 E_res，30 min 切 X；F 再放 60 min 到 soc.shed，90 min fsm-mg 自动切 F；第 2 h 光伏 2.5 MW，125 min 复 F；第 3 h 光伏 6 MW，E 在 180 + 60 × (4.1 − 2.6667)/4 = 201.5 min 到门槛，201.5 计时、206.5 提交复 X；缺供 2 × 176.5/60 + 2 × 35/60 = 7.05 MWh。整点复电时 X 要到 245 min | `tests/test_v03.py::test_reserve_shed_and_restore_inside_the_step`、`test_without_within_step_restore_waits_for_the_next_hour` |
 | 【v0.3】`basis: "forecast"`：第 1 h 的 F 降为 1 MW | 第 0 h 内 E_res(t) = 4 − t/60，E(t) = 6 − 4t/60，40 min 相交（peak 时 30 min）切 X；100 min fsm-mg 自动切 F；X 仍在 206.5 min 复电；缺供 X 5.55 MWh、F 0.5 MWh | `test_forecast_reserve_follows_the_next_hours` |
 | 【v0.3】每主步至多一次复电 | 第 2 h 光伏 6 MW：F 在 125 min 复电后，E 在 151.5 min 越过 X 的门槛，但本步已复电，X 到 180 计时、185 提交 | `test_at_most_one_restore_per_step` |
+| 【v0.3】纯离网项目，没有并网点 | 同上一行算例改为 `off_grid`、`soc.bs = 0.15`、不给 `pccSwitchId`：fsm-mg 回放的动作与时刻不变 | `test_off_grid_project_without_pcc` |
 | 【v0.3】只设复电门槛（`shedAtReserve: false`） | X 一直供到 SOC 到 soc.shed（60 min）才被 fsm-mg 自动切，F 再放到下限（90 min）被切：一二级负荷没有得到备用 | `test_restore_gate_alone_does_not_hold_the_reserve` |
 
 全年算例的结果（合成数据，`tests/test_fsm_replay.py` 逐项核对）：
