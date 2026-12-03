@@ -47,11 +47,24 @@
                 "importLimit": {"enum": ["hard", "soft"], "default": "hard", "description": "v0.2：hard 为硬约束（先动用备用 SOC，再按级切负荷）；soft 为 v0.1 行为（只记 IMPORT_LIMIT_EXCEEDED）"}}},
         "shed": {
           "type": "object",
-          "description": "v0.2：分级切负荷与复电。负荷组按 fsm.config.loads[].stage 整组切除（从 1 级起），never 不切；复电从最深一级起",
+          "description": "v0.2：分级切负荷与复电。负荷组按 fsm.config.loads[].stage 整组切除（从 1 级起），never 不切；复电从最深一级起。v0.3 增加 restoreWithinStep、reserve",
           "properties": {
             "enabled": {"type": "boolean", "default": true, "description": "false 时容量不足只记标志（v0.1 行为）"},
             "restoreIslandSoc": {"type": "number", "minimum": 0, "maximum": 1, "description": "孤网中恢复后仍须放电时复电要求的最低 SOC；默认 soc.shed + soc.delta（fsm-mg 门闩复位点）"},
-            "restoreMarginMW": {"type": "number", "minimum": 0, "default": 0, "description": "复电试算时储能放电和下网功率须留的裕度"}
+            "restoreMarginMW": {"type": "number", "minimum": 0, "default": 0, "description": "复电试算时储能放电和下网功率须留的裕度"},
+            "restoreWithinStep": {"type": "boolean", "default": false, "description": "v0.3：复电计划可从主步内任一帧起算（孤网充电时 SOC 到下一级复电门槛即切段发帧）。fsm-mg 每主步至多提交一次普通复电、切过负荷的主步不复电，所以仍是每步至多一级；计划须在本步内完成"},
+            "reserve": {
+              "type": "object", "required": ["protect", "hours"],
+              "description": "v0.3：给 protect 所列负荷组（一般为一二级负荷）留 hours 小时的储能电量，只在孤网生效。E_res = E_level + hours × P / η_dis，E_level 为 soc.shed（autoShedPermitted 时）或放电下限；放电时 SOC 到 E_res 按级切非保护组，非保护组复电要求提交时 SOC ≥ E_res + hysteresisSoc。非保护组的切除级别须都低于保护组",
+              "properties": {
+                "protect": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "受保护的负荷组 id"},
+                "hours": {"type": "number", "exclusiveMinimum": 0, "description": "备用时长，h"},
+                "basis": {"enum": ["peak", "loadMW", "forecast"], "default": "peak", "description": "P 的取法：peak 为全时段保护组需求之和的峰值（含 profiles.modifiers）；loadMW 为给定值；forecast 为未来 hours 小时保护组需求的积分（完全预测，备用点随时间变化，hours 须为主步长的整数倍）"},
+                "loadMW": {"type": "number", "exclusiveMinimum": 0, "description": "basis = loadMW 时的保护组功率，MW"},
+                "hysteresisSoc": {"type": "number", "minimum": 0, "description": "非保护组复电门槛高出备用点的 SOC，默认 soc.delta"},
+                "shedAtReserve": {"type": "boolean", "default": true, "description": "放电到备用点时切非保护组。false 时只设复电门槛，备用守不住（见 README）"}
+              }
+            }
           }
         },
         "island": {

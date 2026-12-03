@@ -41,7 +41,8 @@ def compile_case(case_path: Path, out: Path) -> dict:
         raise ValueError("case.schema 须为 dispatch-case.v1")
     prof = read_profile(case_path.parent / case["profiles"]["file"], case["horizon"]["hours"], case["horizon"]["stepMin"],
                         case["profiles"].get("modifiers"))
-    segs, acts = Dispatcher(case, prof).run()
+    disp = Dispatcher(case, prof)
+    segs, acts = disp.run()
     out.mkdir(parents=True, exist_ok=True)
     (out / "scenario.json").write_text(json.dumps(to_scenario(case, segs, acts), ensure_ascii=False), encoding="utf-8")
     with open(out / "dispatch.segments.csv", "w", newline="", encoding="utf-8") as fh:
@@ -58,7 +59,9 @@ def compile_case(case_path: Path, out: Path) -> dict:
               "initialMode": case["fsm"]["init"].get("initialMode", "G"),
               "totals": totals(segs, case["fsm"]["config"]["storage"][0]["baseMWh"]),
               "outages": [{"id": o["id"], "startMin": o["startMin"], "endMin": o["endMin"]} for o in case.get("outages", [])],
-              "actions": [{"timeMin": a.time, "kind": a.kind, "outage": a.outage, "ids": a.ids} for a in acts],
+              "derived": disp.derived(),
+              "actions": [{"timeMin": a.time, "kind": a.kind, "outage": a.outage, "ids": a.ids,
+                           **({"reason": a.reason} if a.reason else {})} for a in acts],
               "flags": sorted({f for s in segs for f in s.flags} - {"NO_FRAME", "SOC_START_SPLIT"})}
     (out / "dispatch.report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     return report

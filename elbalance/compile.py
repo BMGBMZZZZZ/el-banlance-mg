@@ -1,7 +1,8 @@
 """把调度结果编译成 fsm-mg 场景（事件帧），并汇总电量。
 
 帧的写法取自 fsm-mg examples/ems-day.json：失网 X01 + 接管证据、柴发 U02～U07 反馈、修复 X04、同期合闸 X03；
-v0.2 增加切负荷 L01（cause=capacity）和复电 L02（先启动 restMs 计时、再提交）。fsm-mg 在 soc.shed 下穿时自动切的一级
+v0.2 增加切负荷 L01（cause=capacity）和复电 L02（先启动 restMs 计时、再提交）；v0.3 保一二级负荷备用的切负荷
+同样是 L01（cause=capacity），token 前缀为 SHED-RESERVE。fsm-mg 在 soc.shed 下穿时自动切的一级
 （SOC_SHED）不发帧。接管证据、同期许可和复电证据都是按调度结果自动填的“合成许可”，不代表现场试验结论。
 """
 
@@ -91,9 +92,10 @@ def to_scenario(case: dict, segs: list[Segment], acts: list[Action]) -> dict:
                         for r in f["renewableAvailableMW"]],
                     "checks": {"pathApproved": True, "localReference": True, "qCurrent": True, "response": True,
                                "bridge": True, "steady": True, "takeover": True}}
-            elif a.kind == "SHED":
+            elif a.kind == "SHED":   # 容量不足和保一二级负荷备用（v0.3）都按 capacity 切；token 区分两者，便于追溯
+                tag = "SHED-RESERVE" if a.reason == "reserve" else "SHED"
                 actions.append({"rule": "L01", "cause": "capacity", "ids": list(a.ids), "approved": True, "actual": True,
-                                "token": f"SHED-{'-'.join(a.ids)}-{int(round(t * 1000))}"})
+                                "token": f"{tag}-{'-'.join(a.ids)}-{int(round(t * 1000))}"})
             elif a.kind in ("ARM", "LOAD_RESTORE"):
                 tag = "ARM" if a.kind == "ARM" else "RESTORE"
                 actions.append({"rule": "L02", "ids": list(a.ids), "approved": True, "actual": True,
