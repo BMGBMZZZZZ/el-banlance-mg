@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: BMGBMZZZZZ/fsm-mg
-          ref: ec1103549e53df90163948e99252653fcd244a31   # 含长时间轴 SOC 阈值修复；升级时单独提交
+          ref: ec1103549e53df90163948e99252653fcd244a31   # Node 版 TR4 V1.8，保留在 legacy/node-v1.8 分支；fsm-mg main 已改为 Python 版，不要改成 main
           path: fsm-mg
       - uses: actions/setup-python@v5
         with:

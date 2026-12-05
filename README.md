@@ -20,7 +20,7 @@
 
 ## 运行
 
-需要 Python ≥ 3.10（无第三方依赖）；回放需要 Node ≥ 22 和 fsm-mg 检出。
+需要 Python ≥ 3.10（无第三方依赖）；回放需要 Node ≥ 22 和 fsm-mg 检出。fsm-mg 的 `main` 将改为 Python 重写版，本仓库依赖的 Node 版在 `legacy/node-v1.8` 分支：`git clone -b legacy/node-v1.8 https://github.com/BMGBMZZZZZ/fsm-mg ../fsm-mg`。
 
 ```bash
 python -m elbalance compile examples/year-synth/case.json --out out/year-synth

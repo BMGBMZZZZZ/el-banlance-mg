@@ -22,7 +22,7 @@ FSM = Path(os.environ.get("FSM_MG_DIR", ROOT.parent / "fsm-mg"))
 def _need():
     why = None
     if not (FSM / "bin" / "fsm-mg.cjs").is_file():
-        why = f"fsm-mg 未检出于 {FSM}"
+        why = f"fsm-mg Node 版未检出于 {FSM}（需要 legacy/node-v1.8 分支）"
     elif not shutil.which("node"):
         why = "缺少 node"
     if why:
